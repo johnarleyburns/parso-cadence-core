@@ -28,10 +28,10 @@ let package = Package(
             exact: "1.22.0"
         ),
         // Yoga loader, bundled database (CC BY-SA 4.0) and photos, as separate
-        // products. Pinned by revision (v0.2.0 content) until the tag is pushed.
+        // products. Pinned to the commit after v0.2.0 that adds routine cover photos.
         .package(
             url: "https://github.com/johnarleyburns/free-yoga-db-plusplus.git",
-            revision: "4d5385c1eed77deca85e61632bdbfb2382e8274d"
+            revision: "f8427dc8d5829d0399720aeffe0813a19be3e676"
         )
     ],
     targets: [

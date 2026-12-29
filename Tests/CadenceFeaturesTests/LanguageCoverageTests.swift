@@ -12,7 +12,7 @@ struct LanguageCoverageTests {
 
     private func languages() throws -> [List.Language] {
         var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<4 { root.deleteLastPathComponent() }
+        for _ in 0..<3 { root.deleteLastPathComponent() }
         return try JSONDecoder().decode(List.self, from: Data(contentsOf: root.appendingPathComponent("languages.json"))).languages
     }
 
