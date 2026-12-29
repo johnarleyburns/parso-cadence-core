@@ -1,0 +1,41 @@
+{
+  "version": "2026.5.0",
+  "releaseDate": "2026-07-13",
+  "entries": [
+    {
+      "version": "2026.5.0",
+      "date": "2026-07-13",
+      "title": "Passive readiness — HRV, sleep, and resting HR",
+      "summary": "The Coach now reads HRV, sleep, and resting heart rate from Apple Health as a zero-friction recovery prior. Your self-reported check-in still wins wherever you've logged one (self-reported measures outperform objective monitoring); passive signals fill the gap and, when strongly suppressed, prompt a quick check-in. Every passive claim is read as a rolling trend versus your own baseline, never a single noisy day.",
+      "citationIds": [
+        "sawMonitoring2016",
+        "javaloyesHRVGuided2019",
+        "vesterinenHRVGuided2016",
+        "buchheitMonitoring2014",
+        "cravenSleep2022"
+      ]
+    },
+    {
+      "version": "2026.4.0",
+      "date": "2026-07-07",
+      "title": "Bibliography — every study the Coach cites",
+      "summary": "The Coach Research Updates screen now includes a full bibliography of all peer-reviewed studies the coaching engine cites, ordered by author, each with a one-line explanation of why the Coach uses it and a direct link to the paper.",
+      "citationIds": [
+        "schoenfeld2021",
+        "pellandDoseResponse2026",
+        "ekelundActivityMortality2016"
+      ]
+    },
+    {
+      "version": "2026.3.0",
+      "date": "2026-07-02",
+      "title": "Launch knowledge base",
+      "summary": "The initial Coach knowledge base: goal-based rep/load prescription, recovery-aware session eligibility, weekly volume landmarks, and RIR-based autoregulation — each grounded in the cited literature.",
+      "citationIds": [
+        "schoenfeld2021",
+        "parejaBlancoRecovery2020",
+        "pellandDoseResponse2026"
+      ]
+    }
+  ]
+}

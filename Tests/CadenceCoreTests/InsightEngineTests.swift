@@ -1,0 +1,210 @@
+#if canImport(SwiftData)
+import Foundation
+import Testing
+import SwiftData
+@testable import CadenceCore
+
+/// strength-pivot P3 — the read-only inference engine over `TrainingFacts`.
+struct InsightEngineTests {
+
+    private func makeContext() throws -> ModelContext {
+        ModelContext(try CadenceStore.makeModelContainer(inMemory: true))
+    }
+
+    // MARK: cold-start
+
+    @Test func coldStartNeverEmpty() {
+        let facts = TrainingFacts.make(sessions: [], goal: .hypertrophy, experience: .intermediate)
+        let insights = InsightEngine.run(facts)
+        #expect(insights.count == 1)
+        #expect(insights.first?.kind == .coldStart)
+        #expect(InsightEngine.top(facts) != nil)
+    }
+
+    @Test func coldStartNotTriggeredWhenPastWeekSetsExist() throws {
+        // User has logged sets last week, but none this week (Monday). The cold-start
+        // gate should NOT fire because allTimeWorkingSets > 0.
+        let ctx = try makeContext()
+        let bench = try WorkoutRepository.findOrCreateExercise(
+            named: "PastWeekBench", primaryMuscles: ["chest"], secondaryMuscles: ["triceps"], in: ctx)
+        let lastWeek = try WorkoutRepository.createSession(date: Calendar.current.date(byAdding: .day, value: -8 + 3, to: Date()) ?? Date(), in: ctx)
+        _ = try WorkoutRepository.addSet(to: lastWeek, exercise: bench, weightKg: 40, reps: 10, rpe: 6, in: ctx)
+        var comps = Calendar.current.dateComponents([.yearForWeekOfYear, .weekOfYear], from: Date())
+        comps.weekday = 2; comps.hour = 9; comps.minute = 0; comps.second = 0
+        let monday = Calendar.current.date(from: comps) ?? Date()
+        let facts = TrainingFacts.make(sessions: [lastWeek], now: monday, goal: .hypertrophy, experience: .intermediate)
+        let insights = InsightEngine.run(facts)
+        #expect(insights.first?.kind != .coldStart,
+                          "cold-start must not fire when all-time working sets > 0")
+    }
+
+    // MARK: D3 — every insight is cited
+
+    @Test func everyInsightCarriesAKnownCitation() throws {
+        let knownIDs = Set(CitationRegistry.all.map(\.id))
+        let facts = try populatedFacts(chestSets: 4, goal: .strength)  // triggers several rules
+        for insight in InsightEngine.run(facts) {
+            #expect(knownIDs.contains(insight.citation.id),
+                          "\(insight.id) cites unknown \(insight.citation.id)")
+        }
+    }
+
+    // MARK: volume rule
+
+    @Test func belowMEVProducesAttentionInsight() throws {
+        let facts = try populatedFacts(chestSets: 4, goal: .hypertrophy)
+        let chest = InsightEngine.run(facts).first { $0.id == "volume.chest" }
+        #expect(chest?.severity == .attention)
+        #expect(chest?.kind == .volume)
+    }
+
+    @Test func productiveVolumeDoesNotCreateAHomeSuggestion() throws {
+        let facts = try populatedFacts(chestSets: 12, goal: .hypertrophy)
+        let chest = InsightEngine.run(facts).first { $0.id == "volume.chest" }
+        #expect(chest == nil)
+    }
+
+    // MARK: only actionable volume warnings are reported
+
+    @Test func onlyActionableGroupsProduceVolumeInsights() throws {
+        // Only chest is trained; productive parts and target-status noise stay silent.
+        let facts = try populatedFacts(chestSets: 8, goal: .hypertrophy)
+        let insights = InsightEngine.run(facts)
+        #expect(insights.first { $0.id == "volume.chest" } == nil)
+        #expect(insights.first { $0.id == "volume.biceps" } != nil)
+    }
+
+    @Test func untrainedGroupIsAttentionLowVolume() throws {
+        let facts = try populatedFacts(chestSets: 8, goal: .hypertrophy)
+        // Biceps was never trained this week.
+        let biceps = InsightEngine.run(facts).first { $0.id == "volume.biceps" }
+        #expect(biceps?.severity == .attention)
+        #expect(biceps?.kind == .volume)
+        #expect(biceps?.title.localizedCaseInsensitiveContains("low") ?? false)
+        #expect(biceps?.message.contains("0/") ?? false,
+                      "message should make clear it was not trained")
+        #expect(Set(CitationRegistry.all.map(\.id)).contains(biceps?.citation.id ?? ""))
+    }
+
+    /// A zero-volume "low" insight must still be suppressed when the weekly plan
+    /// projects covering that part — same override path as a trained-but-low part.
+    @Test func untrainedButPlannedPartIsSuppressed() throws {
+        let now = fixedThursday()
+        let facts = try populatedFacts(chestSets: 8, goal: .hypertrophy, now: now)
+        #expect(InsightEngine.run(facts).first { $0.id == "volume.chest" } == nil)
+        // A part with 0 completed sets AND 0 planned remaining sets should not
+        // produce a per-part "low" nag — the coach never planned it, so the user
+        // isn't failing. Genuinely unresolved coverage is reported via the
+        // planning.unresolvedVolume aggregate (not exercised by this test).
+        let insights = PlanAwareInsightEngine.run(
+            completed: facts,
+            plan: WeeklyPlan(days: [], generatedAt: now),
+            plannedStrengthSessions: [plannedBenchSession(sets: 8)],
+            now: now)
+        #expect(insights.first { $0.id == "volume.biceps" } == nil,
+                     "an untrained, unplanned part should not nag — coach never meant to cover it")
+    }
+
+    @Test func planAwareInsightsSuppressLowVolumeWhenProjectedPlanMeetsTarget() throws {
+        let now = fixedThursday()
+        let facts = try populatedFacts(chestSets: 4, goal: .hypertrophy, now: now)
+        #expect(InsightEngine.run(facts).first { $0.id == "volume.chest" }?.severity == .attention)
+
+        let insights = PlanAwareInsightEngine.run(
+            completed: facts,
+            plan: WeeklyPlan(days: [], generatedAt: now),
+            plannedStrengthSessions: [plannedBenchSession(sets: 4)],
+            now: now)
+
+        #expect(insights.first { $0.id == "volume.chest" } == nil)
+        #expect(insights.first { $0.id == "behindPlan.chest" } == nil)
+    }
+
+    @Test func planAwareInsightsEmitBehindPlanOnlyWhenAdherenceBehind() throws {
+        let now = fixedThursday()
+        let facts = try populatedFacts(chestSets: 4, goal: .hypertrophy, now: now)
+        let plan = WeeklyPlan(days: [], generatedAt: now)
+        let planned = [plannedBenchSession(sets: 4)]
+
+        let onPlan = PlanAwareInsightEngine.run(
+            completed: facts, plan: plan,
+            plannedStrengthSessions: planned,
+            isBehindPlan: false,
+            now: now)
+        #expect(onPlan.first { $0.id == "behindPlan.chest" } == nil)
+
+        let behind = PlanAwareInsightEngine.run(
+            completed: facts, plan: plan,
+            plannedStrengthSessions: planned,
+            isBehindPlan: true,
+            now: now)
+        let chest = behind.first { $0.id == "behindPlan.chest" }
+        #expect(chest?.severity == .attention)
+        #expect(chest?.message.contains("done this week") ?? false)
+        #expect(chest?.message.contains("planned remaining") ?? false)
+    }
+
+    // MARK: ranking
+
+    @Test func attentionRanksBeforeInfo() throws {
+        // chest below MEV (attention) should outrank any info insights.
+        let facts = try populatedFacts(chestSets: 4, goal: .hypertrophy)
+        let insights = InsightEngine.run(facts)
+        #expect(insights.first?.severity == .attention)
+    }
+
+    // MARK: determinism
+
+    @Test func idempotentForIdenticalFacts() throws {
+        let facts = try populatedFacts(chestSets: 4, goal: .strength)
+        let a = InsightEngine.run(facts).map(\.id)
+        let b = InsightEngine.run(facts).map(\.id)
+        #expect(a == b)
+    }
+
+    // MARK: helpers
+
+    /// A facts snapshot with `chestSets` working sets of bench this week (chest
+    /// primary), all light (40 kg) so the strength intensity rule can fire.
+    private func populatedFacts(chestSets: Int, goal: TrainingGoal, now fixedNow: Date? = nil) throws -> TrainingFacts {
+        let ctx = try makeContext()
+        let cal = Calendar.current
+        let now: Date
+        if let fixedNow {
+            now = fixedNow
+        } else {
+            var comps = cal.dateComponents([.yearForWeekOfYear, .weekOfYear], from: Date())
+            comps.weekday = 5; comps.hour = 12; comps.minute = 0; comps.second = 0
+            now = cal.date(from: comps) ?? Date()
+        }
+        let s = try WorkoutRepository.createSession(date: now.addingTimeInterval(-2 * 86_400), in: ctx)
+        let bench = try WorkoutRepository.findOrCreateExercise(
+            named: "EngineBench", primaryMuscles: ["chest"], secondaryMuscles: ["triceps"], in: ctx)
+        for _ in 0..<chestSets {
+            _ = try WorkoutRepository.addSet(to: s, exercise: bench, weightKg: 40, reps: 10, rpe: 6, in: ctx)
+        }
+        return TrainingFacts.make(sessions: [s], now: now, goal: goal, experience: .intermediate)
+    }
+
+    private func fixedThursday() -> Date {
+        var comps = DateComponents()
+        comps.calendar = Calendar(identifier: .gregorian)
+        comps.year = 2026
+        comps.month = 6
+        comps.day = 25
+        comps.hour = 12
+        return comps.date ?? Date(timeIntervalSince1970: 1_782_388_800)
+    }
+
+    private func plannedBenchSession(sets: Int) -> CoachSession {
+        CoachSession(
+            id: "test.strength",
+            kind: .strength,
+            title: "Strength",
+            exercises: [
+                CoachSession.RecommendedExercise(name: "Bench Press", sets: sets)
+            ],
+            launchPayload: .strengthPlan("test"))
+    }
+}
+#endif
