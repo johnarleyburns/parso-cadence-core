@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    # Same custom label the other Parso Apple packages use.
-    runs-on: xcode-27
+    # Hosted runner; the custom xcode-27 label is not registered for this repo.
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
