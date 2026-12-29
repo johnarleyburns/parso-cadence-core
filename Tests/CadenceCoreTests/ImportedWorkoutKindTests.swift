@@ -1,0 +1,146 @@
+#if canImport(SwiftData)
+import Foundation
+import Testing
+import SwiftData
+@testable import CadenceCore
+
+struct ImportedWorkoutKindTests {
+
+    private func makeContext() throws -> ModelContext {
+        ModelContext(try CadenceStore.makeModelContainer(inMemory: true))
+    }
+
+    @Test func autoImportRejectsWatchStrength() throws {
+        let ctx = try makeContext()
+        let ingested = IngestedWorkout(
+            id: UUID(), type: .other, start: Date(), end: Date().addingTimeInterval(3600),
+            source: .watch, importedKind: .traditionalStrength
+        )
+        let inserted = try WorkoutRepository.ingest([ingested], in: ctx)
+        #expect(inserted == 0)
+
+        let all = try WorkoutRepository.allCardio(ctx)
+        #expect(all.isEmpty)
+    }
+
+    @Test func autoImportAcceptsAnyLegacySourceField() throws {
+        let ctx = try makeContext()
+        let ingested = IngestedWorkout(
+            id: UUID(), type: .run, start: Date(), end: Date().addingTimeInterval(1800),
+            source: .iphone, importedKind: .running
+        )
+        #expect(try WorkoutRepository.ingest([ingested], in: ctx) == 1)
+    }
+
+    @Test func autoImportAcceptsOtherCardioButRejectsUnclassifiedKind() throws {
+        let ctx = try makeContext()
+        let other = IngestedWorkout(
+            id: UUID(), type: .other, start: Date(), end: Date().addingTimeInterval(1200),
+            source: .watch, importedKind: .other
+        )
+        let ambiguous = IngestedWorkout(
+            id: UUID(), type: .run, start: Date(), end: Date().addingTimeInterval(1200),
+            source: .watch, importedKind: nil
+        )
+
+        #expect(try WorkoutRepository.ingest([other, ambiguous], in: ctx) == 1)
+        #expect(try WorkoutRepository.allCardio(ctx).count == 1)
+    }
+
+    @Test func deduplicationByHKUUID() throws {
+        let ctx = try makeContext()
+        let uuid = UUID()
+        let first = IngestedWorkout(
+            id: uuid, type: .run, start: Date(), end: Date().addingTimeInterval(3600),
+            source: .watch, importedKind: .running
+        )
+        let second = IngestedWorkout(
+            id: uuid, type: .run, start: Date(), end: Date().addingTimeInterval(3600),
+            source: .watch, importedKind: .running
+        )
+        _ = try WorkoutRepository.ingest([first], in: ctx)
+        let inserted2 = try WorkoutRepository.ingest([second], in: ctx)
+        #expect(inserted2 == 0)
+
+        let all = try WorkoutRepository.allCardio(ctx)
+        #expect(all.count == 1)
+    }
+
+    @Test func autoImportAcceptsWatchCardioKinds() throws {
+        let ctx = try makeContext()
+        let accepted: [IngestedWorkout] = [
+            IngestedWorkout(id: UUID(), type: .run, start: Date(), end: Date().addingTimeInterval(600),
+                            source: .watch, importedKind: .running),
+            IngestedWorkout(id: UUID(), type: .walk, start: Date(), end: Date().addingTimeInterval(600),
+                            source: .watch, importedKind: .walking),
+            IngestedWorkout(id: UUID(), type: .cycle, start: Date(), end: Date().addingTimeInterval(600),
+                            source: .watch, importedKind: .cycling),
+            IngestedWorkout(id: UUID(), type: .swim, start: Date(), end: Date().addingTimeInterval(600),
+                            source: .watch, importedKind: .swimming),
+            IngestedWorkout(id: UUID(), type: .rowing, start: Date(), end: Date().addingTimeInterval(600),
+                            source: .watch, importedKind: .rowing),
+            IngestedWorkout(id: UUID(), type: .hiit, start: Date(), end: Date().addingTimeInterval(600),
+                            source: .watch, importedKind: .hiit),
+            IngestedWorkout(id: UUID(), type: .boxing, start: Date(), end: Date().addingTimeInterval(600),
+                            source: .watch, importedKind: .boxing)
+        ]
+
+        #expect(try WorkoutRepository.ingest(accepted, in: ctx) == accepted.count)
+        let all = try WorkoutRepository.allCardio(ctx)
+        #expect(all.count == accepted.count)
+    }
+
+    @Test func runningWalkingSwimmingMappedCorrectly() {
+        let running = IngestedWorkout(
+            id: UUID(), type: .run, start: Date(), end: Date().addingTimeInterval(3600),
+            source: .watch, importedKind: .running
+        )
+        let walking = IngestedWorkout(
+            id: UUID(), type: .walk, start: Date(), end: Date().addingTimeInterval(3600),
+            source: .watch, importedKind: .walking
+        )
+        let swim = IngestedWorkout(
+            id: UUID(), type: .swim, start: Date(), end: Date().addingTimeInterval(3600),
+            source: .watch, importedKind: .swimming
+        )
+
+        #expect(running.importedKind == .running)
+        #expect(walking.importedKind == .walking)
+        #expect(swim.importedKind == .swimming)
+    }
+
+    // MARK: - Imported workouts are never treated as strength (field-test issue #3)
+
+    /// Even a strength-labeled imported cardio workout must map to an aerobic
+    /// event, never `.unknown` — the coach must never reason about "imported
+    /// strength" or defer training because of it.
+    @Test func strengthKindImportBecomesAerobicNotUnknown() {
+        let now = Date()
+        let cardio = CardioWorkout(type: .other, start: now.addingTimeInterval(-3600), end: now,
+                                   avgHeartRate: 120, source: .watch,
+                                   healthKitWorkoutUUID: UUID(),
+                                   importedWorkoutKind: .traditionalStrength)
+        let event = TrainingEvent.from(cardio: cardio)
+        if case .unknown = event.kind {
+            Issue.record("Imported strength-kind cardio must not become an .unknown event")
+        }
+    }
+
+    /// A recent imported strength-kind workout must not create any import-based
+    /// deferral message or recovery gate in the coach's decision.
+    @Test func importedWorkoutNeverProducesImportDeferralMessage() {
+        let now = Date()
+        let cardio = CardioWorkout(type: .other, start: now.addingTimeInterval(-3600), end: now,
+                                   avgHeartRate: 120, source: .watch,
+                                   healthKitWorkoutUUID: UUID(),
+                                   importedWorkoutKind: .functionalStrength)
+        let event = TrainingEvent.from(cardio: cardio)
+        let facts = CoachFacts.make(from: [event], goal: .strength, experience: .intermediate, now: now)
+        let decision = CoachDecisionEngine.run(facts)
+
+        let messages = decision.deferred.map { $0.reason.message } + decision.warnings.map { $0.message }
+        #expect(!messages.contains { $0.localizedCaseInsensitiveContains("imported") },
+                       "Coach must never surface 'imported workout' language. Got: \(messages)")
+    }
+}
+#endif
